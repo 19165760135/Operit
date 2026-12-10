@@ -289,8 +289,9 @@ fun ChatArea(
         }
     }
     val lastMessage = chatHistory.lastOrNull()
-    val pendingTargetAnchor =
-        pendingJumpToMessageTimestamp?.let { targetTimestamp -> messageAnchors[targetTimestamp] }
+    // PERF: 不在组合期读取 messageAnchors（会订阅整张 Map，任何锚点写入都触发重组）。
+    // 只订阅 size，锚点数量变化时 effect 自然重跑。
+    val messageAnchorCount = messageAnchors.size
     var hasLastAiMessageStartedStreaming by remember(lastMessage?.timestamp) {
         mutableStateOf(lastMessage?.run { sender == "ai" && content.isNotBlank() } == true)
     }
@@ -329,8 +330,8 @@ fun ChatArea(
         messagesCount,
         chatHistory.firstOrNull()?.timestamp,
         chatHistory.lastOrNull()?.timestamp,
-        pendingTargetAnchor,
         scrollState.maxValue,
+        messageAnchorCount,
     ) {
         val targetTimestamp = pendingJumpToMessageTimestamp ?: return@LaunchedEffect
         val targetIndex = chatHistory.indexOfFirst { it.timestamp == targetTimestamp }
@@ -338,7 +339,7 @@ fun ChatArea(
             return@LaunchedEffect
         }
 
-        val targetAnchor = pendingTargetAnchor ?: return@LaunchedEffect
+        val targetAnchor = messageAnchors[targetTimestamp] ?: return@LaunchedEffect
         if (pendingJumpIsAutoFollow) {
             if (!latestAutoScrollToBottom || isUserDragging) {
                 // User scrolled away (or is holding the list): drop the stale follow jump
@@ -353,7 +354,9 @@ fun ChatArea(
         }
 
         if (targetIndex == messagesCount - 1) {
-            scrollState.animateScrollTo(scrollState.maxValue)
+            // PERF: 自动跟随用瞬移。流式输出时 animateScrollTo 会被每个 chunk 打断重启，
+            // 连续动画重启本身就是掉帧来源。用户主动跳转（下方 else 分支）仍保留动画。
+            scrollState.scrollTo(scrollState.maxValue)
         } else {
             val targetOffset =
                 targetAnchor.absoluteTopPx.roundToInt().coerceIn(0, scrollState.maxValue)
@@ -460,11 +463,17 @@ fun ChatArea(
                     Box(
                         modifier =
                             Modifier.onGloballyPositioned { coordinates ->
-                                messageAnchors[message.timestamp] =
-                                    ChatScrollMessageAnchor(
-                                        absoluteTopPx = coordinates.positionInParent().y,
-                                        heightPx = coordinates.size.height,
-                                    )
+                                // PERF: messageAnchors 是 snapshotStateMap，写入会触发读取方重组。
+                                // 滚动/惯性期间每帧位置都在变，若继续写入会形成
+                                // “布局->写map->重组->再布局”的高频回路，消息越多越卡。
+                                // 只在静止时记录锚点，跳跃定位仍可正常工作。
+                                if (!scrollState.isScrollInProgress) {
+                                    messageAnchors[message.timestamp] =
+                                        ChatScrollMessageAnchor(
+                                            absoluteTopPx = coordinates.positionInParent().y,
+                                            heightPx = coordinates.size.height,
+                                        )
+                                }
                             },
                     ) {
                         MessageItem(
