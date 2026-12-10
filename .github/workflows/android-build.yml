@@ -219,7 +219,17 @@ jobs:
             *) echo "Unsupported workflow event: $EVENT_NAME" >&2; exit 2 ;;
           esac
           chmod +x ./gradlew
-          ./gradlew "$gradle_task" --stacktrace --no-daemon
+          set +e
+          ./gradlew "$gradle_task" --stacktrace --no-daemon 2>&1 | tee /tmp/gradle-out.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            echo "::error title=GRADLE_FAILED_EXIT_$rc::gradle failed, following is the first error"
+            grep -nE "^e: |error:|FAILURE:|Execution failed|Caused by:|What went wrong" /tmp/gradle-out.log | head -40 | while IFS= read -r line; do
+              safe=$(printf '%s' "$line" | tr -d '\r' | cut -c1-900 | sed 's/%/%25/g')
+              echo "::error title=GRADLE_ERR::$safe"
+            done
+            exit "$rc"
+          fi
 
       - name: Upload Android reports
         if: always()
