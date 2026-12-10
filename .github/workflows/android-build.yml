@@ -242,6 +242,20 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Upload APK to GitHub Release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_TAG: perf-build-1
+        shell: bash
+        run: |
+          set -euo pipefail
+          hits=$(find app/build/outputs/apk -name '*.apk' | tr '\n' ' ')
+          echo "apk files: $hits"
+          for f in $hits; do
+            echo "::notice title=APK_FOUND::$(basename "$f") bytes=$(stat -c %s "$f")"
+            gh release upload "$REL_TAG" "$f" --clobber --repo "$GITHUB_REPOSITORY" || echo "upload failed for $f"
+          done
       - name: Upload successful Android outputs
         if: success()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
